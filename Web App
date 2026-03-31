@@ -1,0 +1,156 @@
+"""Package Pal web UI starter using Streamlit.
+
+Runs in browser/editor preview and avoids macOS Tk framework issues.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+import random
+
+import streamlit as st
+
+from robot_controller import GameControllerRobotBridge, RobotCommand
+
+
+def init_state() -> None:
+    if "deliveries" not in st.session_state:
+        st.session_state.deliveries = 120
+    if "success_rate" not in st.session_state:
+        st.session_state.success_rate = 94.0
+    if "active_robot" not in st.session_state:
+        st.session_state.active_robot = "Package Pal"
+    if "status" not in st.session_state:
+        st.session_state.status = "Ready"
+    if "controller_state" not in st.session_state:
+        st.session_state.controller_state = "No command yet"
+    if "bridge" not in st.session_state:
+        st.session_state.bridge = GameControllerRobotBridge(
+            on_status=lambda msg: set_status(msg),
+            on_command=lambda cmd: on_robot_command(cmd),
+        )
+
+
+def set_status(message: str) -> None:
+    st.session_state.status = message
+
+
+def on_robot_command(command: RobotCommand) -> None:
+    st.session_state.controller_state = (
+        f"linear={command.linear_velocity}  "
+        f"angular={command.angular_velocity}  "
+        f"mode={command.speed_mode}  "
+        f"action={command.action}"
+    )
+
+
+def simulate_delivery() -> None:
+    st.session_state.deliveries += 1
+    drift = random.uniform(-0.6, 0.4)
+    new_rate = max(80.0, min(99.9, st.session_state.success_rate + drift))
+    st.session_state.success_rate = round(new_rate, 1)
+    set_status(
+        f"Delivery recorded for {st.session_state.active_robot}. "
+        f"Total deliveries: {st.session_state.deliveries}."
+    )
+
+
+def reset_metrics() -> None:
+    st.session_state.deliveries = 0
+    st.session_state.success_rate = 100.0
+    set_status("Metrics reset.")
+
+
+def render_dashboard() -> None:
+    st.title("Package Pal Operations Dashboard")
+    st.caption("Python-based UI starter inspired by the Package Pal project.")
+
+    m1, m2, _ = st.columns([1, 1, 2])
+    m1.metric("Deliveries Today", st.session_state.deliveries)
+    m2.metric("Success Rate", f"{st.session_state.success_rate:.1f}%")
+
+    b1, b2 = st.columns(2)
+    if b1.button("Simulate Delivery", use_container_width=True):
+        simulate_delivery()
+    if b2.button("Reset Metrics", use_container_width=True):
+        reset_metrics()
+
+    st.markdown("### Robot Operations")
+    st.session_state.active_robot = st.selectbox(
+        "Active Robot",
+        ["Package Pal", "HelpingHandBot", "Both (Cobot Mode)"],
+        index=["Package Pal", "HelpingHandBot", "Both (Cobot Mode)"].index(
+            st.session_state.active_robot
+        ),
+    )
+
+    c1, c2, c3, c4 = st.columns(4)
+    if c1.button("Connect Controller", use_container_width=True):
+        if st.session_state.bridge.connect():
+            st.success("Controller connected.")
+        else:
+            st.warning("Controller unavailable. Install/use pygame only if compatible.")
+    if c2.button("Start Control", use_container_width=True):
+        st.session_state.bridge.start()
+    if c3.button("Stop", use_container_width=True):
+        st.session_state.bridge.stop()
+    if c4.button("Emergency Halt", use_container_width=True):
+        st.session_state.bridge.stop()
+        st.session_state.controller_state = "EMERGENCY HALT issued. Velocities set to 0."
+        set_status("Emergency halt triggered.")
+
+    st.info(f"Controller State: {st.session_state.controller_state}")
+
+    st.markdown("### Feature Toggles")
+    f1, f2 = st.columns(2)
+    with f1:
+        st.checkbox("Proof of delivery camera", value=True, key="f_camera")
+        st.checkbox("Auto route suggestion", value=True, key="f_route")
+        st.checkbox("Mailbox delivery mode", value=True, key="f_mailbox")
+    with f2:
+        st.checkbox("Doorstep package mode", value=True, key="f_doorstep")
+        st.checkbox("Accessibility voice prompts", value=False, key="f_voice")
+
+    st.markdown("### Manual Drive Test")
+    manual_speed = st.slider("Linear velocity", -1.0, 1.0, 0.0, 0.05)
+    manual_turn = st.slider("Angular velocity", -1.0, 1.0, 0.0, 0.05)
+    manual_action = st.selectbox("Action", ["NONE", "DROP_PACKAGE"])
+    if st.button("Send Manual Command"):
+        cmd = RobotCommand(
+            linear_velocity=manual_speed,
+            angular_velocity=manual_turn,
+            speed_mode="MANUAL",
+            action=manual_action,
+        )
+        on_robot_command(cmd)
+        set_status("Manual command queued (placeholder transport).")
+
+    st.success(f"Status: {st.session_state.status}")
+
+
+def render_code_panel() -> None:
+    st.markdown("## Code Panel")
+    file_choice = st.selectbox("View file", ["robot_controller.py", "web_app.py"])
+    file_path = Path(__file__).parent / file_choice
+
+    if not file_path.exists():
+        st.error(f"{file_choice} not found.")
+        return
+
+    content = file_path.read_text(encoding="utf-8")
+    st.code(content, language="python")
+
+
+def main() -> None:
+    st.set_page_config(page_title="Package Pal UI", layout="wide")
+    init_state()
+
+    left, right = st.columns([3, 2])
+    with left:
+        render_dashboard()
+    with right:
+        render_code_panel()
+
+
+if __name__ == "__main__":
+    main()
