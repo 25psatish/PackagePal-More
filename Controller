@@ -1,0 +1,140 @@
+"""Game controller to robot command bridge.
+
+This module is intentionally simple so it can be swapped with real robot APIs later.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Callable, Optional
+import importlib
+import threading
+import time
+
+
+@dataclass
+class RobotCommand:
+    """Normalized command structure suitable for most mobile robots."""
+
+    linear_velocity: float
+    angular_velocity: float
+    speed_mode: str
+    action: str
+
+
+class GameControllerRobotBridge:
+    """Reads gamepad input and emits normalized robot commands."""
+
+    def __init__(
+        self,
+        on_status: Optional[Callable[[str], None]] = None,
+        on_command: Optional[Callable[[RobotCommand], None]] = None,
+    ) -> None:
+        self.on_status = on_status
+        self.on_command = on_command
+        self.running = False
+        self.connected = False
+        self._worker: Optional[threading.Thread] = None
+        self._joystick = None
+        self._pygame = None
+
+    def connect(self) -> bool:
+        if self._pygame is None:
+            try:
+                self._pygame = importlib.import_module("pygame")
+            except Exception:
+                self._emit_status("pygame is not installed. Run: pip install pygame")
+                return False
+
+        pygame = self._pygame
+        if pygame is None:
+            return False
+
+        pygame.init()
+        pygame.joystick.init()
+
+        count = pygame.joystick.get_count()
+        if count < 1:
+            self.connected = False
+            self._emit_status("No controller found. Plug in a game controller.")
+            return False
+
+        self._joystick = pygame.joystick.Joystick(0)
+        self._joystick.init()
+        self.connected = True
+        self._emit_status(f"Controller connected: {self._joystick.get_name()}")
+        return True
+
+    def disconnect(self) -> None:
+        self.running = False
+        self.connected = False
+        if self._worker and self._worker.is_alive():
+            self._worker.join(timeout=0.5)
+        if self._pygame is not None:
+            pygame = self._pygame
+            pygame.joystick.quit()
+            pygame.quit()
+        self._emit_status("Controller disconnected.")
+
+    def start(self) -> None:
+        if not self.connected:
+            ok = self.connect()
+            if not ok:
+                return
+        if self.running:
+            return
+        self.running = True
+        self._worker = threading.Thread(target=self._poll_loop, daemon=True)
+        self._worker.start()
+        self._emit_status("Controller polling started.")
+
+    def stop(self) -> None:
+        self.running = False
+        self._emit_status("Controller polling stopped.")
+
+    def _poll_loop(self) -> None:
+        pygame = self._pygame
+        if pygame is None:
+            self._emit_status("Controller runtime unavailable.")
+            return
+
+        while self.running:
+            pygame.event.pump()
+
+            # Typical mapping for many controllers:
+            # left stick Y: axis 1, left stick X: axis 0
+            raw_y = float(self._joystick.get_axis(1))
+            raw_x = float(self._joystick.get_axis(0))
+            slow_mode = self._button_pressed(4)  # left shoulder
+            action_drop = self._button_pressed(0)  # A / Cross
+
+            linear = -raw_y  # invert so up means forward
+            angular = raw_x
+
+            speed_mode = "SLOW" if slow_mode else "NORMAL"
+            scale = 0.4 if slow_mode else 1.0
+            cmd = RobotCommand(
+                linear_velocity=round(linear * scale, 3),
+                angular_velocity=round(angular * scale, 3),
+                speed_mode=speed_mode,
+                action="DROP_PACKAGE" if action_drop else "NONE",
+            )
+
+            self._emit_command(cmd)
+            time.sleep(0.05)  # 20 Hz loop
+
+    def _button_pressed(self, idx: int) -> bool:
+        try:
+            return bool(self._joystick.get_button(idx))
+        except Exception:
+            return False
+
+    def _emit_status(self, message: str) -> None:
+        if self.on_status:
+            self.on_status(message)
+
+    def _emit_command(self, command: RobotCommand) -> None:
+        # Placeholder for real robot integration:
+        # send_to_ros(command) or serial_send(command)
+        if self.on_command:
+            self.on_command(command)
